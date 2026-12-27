@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -267,18 +269,40 @@ def check_markdown_links() -> None:
     ok(f"relative Markdown links ({checked})")
 
 
+def _resolve_bash() -> str:
+    if os.name == "nt":
+        candidates: list[Path] = []
+        git_bin = shutil.which("git")
+        if git_bin:
+            git_root = Path(git_bin).resolve().parents[1]
+            candidates.append(git_root / "bin" / "bash.exe")
+            candidates.append(git_root / "usr" / "bin" / "bash.exe")
+        for env_key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(env_key)
+            if base:
+                candidates.append(Path(base) / "Git" / "bin" / "bash.exe")
+                candidates.append(Path(base) / "Programs" / "Git" / "bin" / "bash.exe")
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which("bash") or "bash"
+
+
 def check_shell_and_diff() -> None:
+    bash_bin = _resolve_bash()
     shell_files = sorted((ROOT / "scripts").glob("*.sh"))
     for path in shell_files:
-        result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+        rel_posix = path.relative_to(ROOT).as_posix()
+        result = subprocess.run([bash_bin, "-n", rel_posix], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
         require(result.returncode == 0, f"bash syntax: {path.name}{': ' + result.stderr.strip() if result.stderr else ''}")
-    diff = subprocess.run(["git", "diff", "--check"], cwd=ROOT, capture_output=True, text=True)
+    diff = subprocess.run(["git", "diff", "--check"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     require(diff.returncode == 0, f"git diff whitespace check{': ' + diff.stdout.strip() if diff.stdout else ''}")
     routing = subprocess.run(
         [sys.executable, str(ROOT / "scripts/run-routing-evals.py")],
         cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     require(routing.returncode == 0, f"routing evals{': ' + routing.stdout.strip() if routing.stdout else ''}")
     ok("shell syntax and diff hygiene")
@@ -324,6 +348,7 @@ def check_release_state() -> None:
         cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     untracked_result = subprocess.run(
@@ -331,9 +356,14 @@ def check_release_state() -> None:
         cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
-    changed = set(tracked_result.stdout.splitlines()) | set(untracked_result.stdout.splitlines())
+    changed = {
+        line.replace("\\", "/")
+        for line in (tracked_result.stdout.splitlines() + untracked_result.stdout.splitlines())
+        if line
+    }
     prefixes = (
         ".agents/",
         ".codex/",
@@ -361,6 +391,7 @@ def check_release_state() -> None:
             cwd=ROOT,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         section_pattern = re.compile(r"^## \[Unreleased\]\s*(.*?)(?=^## \[)", flags=re.MULTILINE | re.DOTALL)

@@ -20,21 +20,79 @@ spec.loader.exec_module(audit)
 
 
 class AuditTests(unittest.TestCase):
+    def _create_fake_codex(self) -> Path:
+        if os.name == "nt":
+            codex = self.root / "codex.cmd"
+            codex.write_text(
+                '@echo off\r\n'
+                'if "%~1"=="--version" (\r\n'
+                '  echo codex-cli 0.147.0\r\n'
+                '  exit /b 0\r\n'
+                ')\r\n'
+                'if "%~1"=="help" exit /b 0\r\n'
+                'exit /b 1\r\n',
+                encoding="utf-8",
+            )
+            return codex
+        codex = self.root / "codex"
+        codex.write_text(
+            '#!/bin/sh\ncase "$1" in --version) echo "codex-cli 0.147.0" ;; help) exit 0 ;; *) exit 1 ;; esac\n',
+            encoding="utf-8",
+        )
+        codex.chmod(0o755)
+        return codex
+
+    def _run_installer(self, codex_home: Path, skills_home: Path | str, *, cwd: Path | None = None) -> None:
+        env = {**os.environ, "CODEX_BIN": str(self.codex)}
+        if os.name == "nt":
+            cmd = [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(ROOT / "scripts/apply-global-codex-setup.ps1"),
+                "--codex-home",
+                str(codex_home),
+                "--user-skills-home",
+                str(skills_home),
+                "--no-trust-project",
+            ]
+        else:
+            cmd = [
+                "bash",
+                str(ROOT / "scripts/apply-global-codex-setup.sh"),
+                "--codex-home",
+                str(codex_home),
+                "--user-skills-home",
+                str(skills_home),
+                "--no-trust-project",
+            ]
+        subprocess.run(cmd, cwd=cwd, env=env, check=True, capture_output=True)
+
+    def _create_dangling_link(self, link_path: Path, missing_target: Path) -> None:
+        try:
+            link_path.symlink_to(missing_target)
+        except OSError:
+            if os.name != "nt":
+                raise
+            import _winapi
+
+            missing_target.mkdir(parents=True, exist_ok=True)
+            _winapi.CreateJunction(str(missing_target), str(link_path))
+            missing_target.rmdir()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="godmode-audit-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.home = self.root / "codex home"
         self.skills = self.root / "skills"
-        self.codex = self.root / "codex"
-        self.codex.write_text('#!/bin/sh\ncase "$1" in --version) echo "codex-cli 0.147.0" ;; help) exit 0 ;; *) exit 1 ;; esac\n')
-        self.codex.chmod(0o755)
-        subprocess.run(["bash", str(ROOT / "scripts/apply-global-codex-setup.sh"), "--codex-home", str(self.home),
-                        "--user-skills-home", str(self.skills), "--no-trust-project"],
-                       env={**os.environ, "CODEX_BIN": str(self.codex)}, check=True, capture_output=True)
+        self.codex = self._create_fake_codex()
+        self._run_installer(self.home, self.skills)
 
     def snapshot(self):
-        return {str(p.relative_to(self.root)): (p.read_bytes() if p.is_file() and not p.is_symlink() else "directory")
+        return {str(p.relative_to(self.root)): (p.read_bytes() if p.is_file() and not audit.linked(p) else "directory")
                 for p in self.root.rglob("*")}
 
     def test_exact_and_read_only_cli_locator(self):
@@ -61,9 +119,9 @@ class AuditTests(unittest.TestCase):
     def test_modified_retired_and_symlink_are_conflicts(self):
         path = self.home / "agents/researcher.toml"
         shutil.copy(ROOT / "tests/fixtures/global-codex-2.0/agents/researcher.toml", path)
-        path.write_text(path.read_text() + "# custom\n")
+        path.write_text(path.read_text(encoding="utf-8") + "# custom\n", encoding="utf-8")
         (self.home / "skills").mkdir()
-        (self.home / "skills/godmode-departments").symlink_to(self.root / "absent")
+        self._create_dangling_link(self.home / "skills/godmode-departments", self.root / "absent")
         states = [x for x in audit.audit(ROOT, self.home, self.skills)["findings"] if x["state"] == "conflict"]
         self.assertEqual(len(states), 2)
 
@@ -115,11 +173,9 @@ class AuditTests(unittest.TestCase):
         self.assertTrue(any(x["state"] == "conflict" and x["path"] == str(candidate) for x in findings))
 
     def test_relative_skill_locator_works_from_a_different_directory(self):
-        subprocess.run(["bash", str(ROOT / "scripts/apply-global-codex-setup.sh"), "--codex-home", str(self.home),
-                        "--user-skills-home", "relative-skills", "--no-trust-project"], cwd=self.root,
-                       env={**os.environ, "CODEX_BIN": str(self.codex)}, check=True, capture_output=True)
+        self._run_installer(self.home, "relative-skills", cwd=self.root)
         result = subprocess.run([sys.executable, str(SCRIPT), "--codex-home", str(self.home)], cwd=ROOT,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_release_metadata_stable_only(self):
