@@ -368,7 +368,14 @@ try {
   $danglingLink = Join-Path $targetAgents 'researcher.toml'
   $missingTarget = Join-Path $case.Root 'missing-researcher'
   Write-Utf8File -Path $missingTarget -Content "temporary target`n"
-  New-Item -ItemType SymbolicLink -Path $danglingLink -Target $missingTarget -Force | Out-Null
+  try {
+    New-Item -ItemType SymbolicLink -Path $danglingLink -Target $missingTarget -Force -ErrorAction Stop | Out-Null
+  }
+  catch [System.UnauthorizedAccessException] {
+    Remove-Item -LiteralPath $missingTarget -Force
+    New-Item -ItemType Directory -Force -Path $missingTarget | Out-Null
+    New-Item -ItemType Junction -Path $danglingLink -Target $missingTarget -Force | Out-Null
+  }
   Remove-Item -LiteralPath $missingTarget -Force
   Assert-InstallerExit (Invoke-Installer $case) 5 'retired dangling-link conflict'
   $linkItems = @(Get-ChildItem -LiteralPath $targetAgents -Force | Where-Object { $_.Name -ceq 'researcher.toml' })

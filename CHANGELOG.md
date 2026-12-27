@@ -6,6 +6,12 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Fixed
+
+- resolve Git for Windows Bash and pass repository-relative POSIX script paths in `scripts/check-static.py` so shell syntax checks do not hit the unconfigured WSL `System32\bash.exe` shim on Windows 11
+- fall back to an unprivileged NTFS directory junction when `New-Item -ItemType SymbolicLink` requires elevation in `scripts/test-global-codex-setup.ps1`, keeping dangling reparse-point conflict verification runnable on standard non-admin Windows workstations
+- run `tests/test_godmode_audit.py` against `scripts/apply-global-codex-setup.ps1` and unprivileged NTFS junctions on Windows so offline installation audit regressions execute natively across platforms
+
 ## [3.1.1] - 2026-10-04
 
 Release impact: patch for Help troubleshooting; none for product positioning
